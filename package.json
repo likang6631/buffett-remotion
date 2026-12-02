@@ -1,0 +1,84 @@
+name: Render Buffett Timeline Video (16:9)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg & yt-dlp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-pip
+          pip3 install -U yt-dlp
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Fetch 7 YouTube clips into public/clips
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          mkdir -p public/clips
+          COOKIE_ARGS=""
+          if [ -n "$YT_COOKIES" ]; then
+            echo "$YT_COOKIES" > cookies.txt
+            COOKIE_ARGS="--cookies cookies.txt"
+          fi
+
+          download_clip() {
+            NAME=$1
+            SECTION=$2
+            URL=$3
+            echo "Downloading $NAME ..."
+            yt-dlp $COOKIE_ARGS \
+              -f "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]" \
+              --download-sections "$SECTION" \
+              --force-keyframes-at-cuts \
+              -o "public/clips/$NAME" \
+              "$URL" || echo "WARN: Failed to fetch $NAME, falling back to code backdrop."
+          }
+
+          download_clip "01_intro.mp4" "*00:00:00-00:00:10" "https://www.youtube.com/watch?v=FMxLJ17Z58w"
+          download_clip "02_1942.mp4"  "*00:00:05-00:00:15" "https://www.youtube.com/watch?v=9SYNtvqItLo"
+          download_clip "03_1965.mp4"  "*00:00:00-00:00:10" "https://www.youtube.com/watch?v=Hdqwo-tUnFI"
+          download_clip "04_1988.mp4"  "*00:00:05-00:00:15" "https://www.youtube.com/watch?v=HpUeCerCa2k"
+          download_clip "05_2008.mp4"  "*00:00:00-00:00:10" "https://www.youtube.com/watch?v=usIazpzsKgg"
+          download_clip "06_2016.mp4"  "*00:00:15-00:00:25" "https://www.youtube.com/watch?v=QIx1GLoAFjI"
+          download_clip "07_2026.mp4"  "*00:00:10-00:00:22" "https://www.youtube.com/watch?v=-JkQ_vSJblk"
+
+      - name: Generate clips manifest (auto-fallback protection)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const files = fs.existsSync("public/clips") ? fs.readdirSync("public/clips") : [];
+            const manifest = {};
+            for (const f of files) {
+              const stat = fs.statSync("public/clips/" + f);
+              if (stat.size > 10000) manifest[f] = true;
+            }
+            fs.writeFileSync("src/clips.json", JSON.stringify(manifest, null, 2));
+            console.log("Available clips:", manifest);
+          '
+
+      - name: Render 1080p MP4 with Remotion
+        run: |
+          mkdir -p out
+          npx remotion render src/index.ts BuffettTimeline out/buffett_1930_2026.mp4 --codec=h264 --crf=18 --concurrency=2
+
+      - name: Upload rendered video artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: buffett-1930-2026-1080p
+          path: out/buffett_1930_2026.mp4
